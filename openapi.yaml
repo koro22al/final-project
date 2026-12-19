@@ -28,6 +28,9 @@ tags:
   - name: system
     description: Служебные операции
 
+  - name: waitlist
+    description: Очередь на точный интервал занятой комнаты
+
 paths:
 
   /auth/token:
@@ -348,6 +351,136 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
 
+  /waitlist:
+    get:
+      tags: [waitlist]
+      operationId: listWaitlist
+      summary: Посмотреть свои заявки
+      description: Сначала самые новые. Доступны только свои заявки.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Посмотреть свои заявки
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistPage"
+              example: {data: [], pagination: {total: 0, limit: 20, offset: 0, has_more: false}}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+    post:
+      tags: [waitlist]
+      operationId: joinWaitlist
+      summary: Встать в очередь
+      description: Интервал должен точно совпадать с действующей чужой бронью. При отмене первый подходящий участник получает новую бронь pending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinWaitlistRequest"
+            example:
+              resource_id: 3
+              starts_at: "2030-05-21T10:00:00+03:00"
+              ends_at: "2030-05-21T11:00:00+03:00"
+      responses:
+        "201":
+          description: Встать в очередь
+          headers:
+            Location:
+              description: URL заявки
+              schema: {type: string, format: uri-reference}
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistEntry"
+              example: {id: 42, user_id: 2, resource_id: 3, starts_at: "2030-05-21T10:00:00+03:00", ends_at: "2030-05-21T11:00:00+03:00", created_at: "2030-05-20T08:20:00Z", status: waiting, booking_id: null}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "409":
+          description: ALREADY_WAITING, OWN_SLOT, SLOT_NOT_BOOKED или RESOURCE_INACTIVE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: ALREADY_WAITING
+                  message: Вы уже в очереди на этот интервал
+                  details: []
+                  request_id: req_6e790a
+
+  /waitlist/{entry_id}:
+    parameters:
+      - $ref: "#/components/parameters/EntryId"
+    get:
+      tags: [waitlist]
+      operationId: getWaitlistEntry
+      summary: Проверить свою заявку
+      description: После передачи слота поле booking_id содержит идентификатор новой брони.
+      responses:
+        "200":
+          description: Проверить свою заявку
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistEntry"
+              example: {id: 42, user_id: 2, resource_id: 3, starts_at: "2030-05-21T10:00:00+03:00", ends_at: "2030-05-21T11:00:00+03:00", created_at: "2030-05-20T08:20:00Z", status: allocated, booking_id: 91}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /waitlist/{entry_id}/withdraw:
+    parameters:
+      - $ref: "#/components/parameters/EntryId"
+    post:
+      tags: [waitlist]
+      operationId: withdrawWaitlistEntry
+      summary: Отозвать заявку
+      description: Отозвать можно только собственную заявку в статусе waiting.
+      responses:
+        "200":
+          description: Отозвать заявку
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitlistEntry"
+              example: {id: 42, user_id: 2, resource_id: 3, starts_at: "2030-05-21T10:00:00+03:00", ends_at: "2030-05-21T11:00:00+03:00", created_at: "2030-05-20T08:20:00Z", status: withdrawn, booking_id: null}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "409":
+          description: INVALID_STATE — заявка больше не ожидает
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: INVALID_STATE
+                  message: Можно отозвать только ожидающую заявку
+                  details: []
+                  request_id: req_6e790a
+
 components:
 
   securitySchemes:
@@ -408,6 +541,15 @@ components:
         type: string
         format: uuid
       example: "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
+    EntryId:
+      name: entry_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
 
   schemas:
 
@@ -647,6 +789,63 @@ components:
                 $ref: "#/components/schemas/ErrorDetail"
             request_id:
               type: string
+
+    JoinWaitlistRequest:
+      type: object
+      required: [resource_id, starts_at, ends_at]
+      properties:
+        resource_id:
+          type: integer
+          format: int64
+          minimum: 1
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+
+    WaitlistEntry:
+      type: object
+      required: [id, resource_id, user_id, starts_at, ends_at, created_at, status, booking_id]
+      properties:
+        id:
+          type: integer
+          format: int64
+        resource_id:
+          type: integer
+          format: int64
+        user_id:
+          type: integer
+          format: int64
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [waiting, allocated, withdrawn, skipped, expired]
+          description: Ожидает, бронь выдана, отозвана, пропущена из-за лимита или время истекло.
+        booking_id:
+          type: [integer, "null"]
+          format: int64
+          description: Собственная бронь участника после передачи места.
+
+    WaitlistPage:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/WaitlistEntry"
+        pagination:
+          $ref: "#/components/schemas/Pagination"
 
   responses:
 

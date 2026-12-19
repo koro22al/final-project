@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16.11-bookworm
+    network_mode: none
+    environment:
+      POSTGRES_USER: rooms
+      POSTGRES_DB: rooms
+      POSTGRES_HOST_AUTH_METHOD: trust
+    # Only the API shares the socket. No TCP listener, even inside Compose.
+    command: ["postgres", "-c", "listen_addresses=", "-c", "unix_socket_directories=/var/run/postgresql"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(cat /proc/1/comm)\" = postgres && psql -U rooms -d rooms -c 'SELECT 1'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  calendar:
+    build: .
+    command: ["uvicorn", "stub_calendar.main:app", "--host", "0.0.0.0", "--port", "9000"]
+    ports: ["127.0.0.1:9000:9000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:9000/control/mode', timeout=2).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+asyncpg://rooms@/rooms?host=/var/run/postgresql
+      CALENDAR_BASE_URL: ${CALENDAR_BASE_URL:-http://calendar:9000}
+      SWEEP_SECONDS: ${SWEEP_SECONDS:-2}
+    volumes:
+      - socket:/var/run/postgresql
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      db:
+        condition: service_healthy
+      calendar:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+volumes:
+  socket:
